@@ -1,0 +1,175 @@
+{
+  "name": "[n2] Acompanhamento SLA - Chamados Jira",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "={{ $json.message }}",
+        "options": {},
+        "embeds": {
+          "values": [
+            {
+              "inputMethod": "json",
+              "json": "={{ JSON.stringify($json.embeds[0])}}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        272
+      ],
+      "id": "c725d098-640a-4788-95d9-78b8a6b73a7a",
+      "name": "Send message - Webhook3",
+      "webhookId": "a837b4ed-083e-414b-af99-fd07ad9bc67c",
+      "executeOnce": true,
+      "credentials": {
+        "discordWebhookApi": {
+          "id": "i07eMijgpovqLqzt",
+          "name": "Discord Webhook account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "options": {
+          "fields": "summary,statusCategory,priority,status,customfield_11080,customfield_10273,customfield_10269,customfield_10130,assignee",
+          "jql": "Project = ABC and statusCategory != Done and status IN (\"Aberto\", \"Validação de Informações\", \"Backlog de Triagem\", \"Em Triagem\", \"Travando Outro Time\", \"Novas informações\", \"Avaliar conclusão\", \"Possível reabertura\", \"Em andamento\") order by assignee"
+        }
+      },
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        272
+      ],
+      "id": "e03eff3b-3075-403a-8b2e-ba4c729997ed",
+      "name": "Get issues",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "07zZykCk35XTyEq6",
+          "name": "Jira Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/5 9-17 * * 1-5"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -864,
+        272
+      ],
+      "id": "55d8268d-60a8-4b48-8b0d-c633b8a5b700",
+      "name": "Schedule Trigger",
+      "notesInFlow": true,
+      "notes": "At every 5th minute past every hour from 9 through 18 on every day-of-week from Monday through Friday. \nhttps://crontab.guru/#*/5_9-18_*_*_1-5"
+    },
+    {
+      "parameters": {
+        "content": "## Teste do fluxo antigo\nAcompanhando o fluxo refeito em um nó nativo do n8n, melhorando muito a performance e diminuindo dependências.",
+        "height": 288,
+        "width": 816,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        384,
+        160
+      ],
+      "typeVersion": 1,
+      "id": "7e8c9b08-983c-4a23-9b0b-477c9a464a10",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code (JavaScript) — lê issues do item anterior e retorna o payload pronto para Discord\n\n// Helper: pega valor por caminho \"a.b.c\"\nfunction get(obj, path, def = undefined) {\n  return path.split('.').reduce((o, k) => (o && o[k] !== undefined ? o[k] : undefined), obj) ?? def;\n}\n\n// Helper: parse \"xh ym\" -> minutos (number) | null\nfunction parseTimeToMinutes(s) {\n  if (typeof s !== 'string' || !s.trim()) return null;\n  const h = s.match(/(\\d+)\\s*h/i);\n  const m = s.match(/(\\d+)\\s*m/i);\n  const hours = h ? parseInt(h[1], 10) : 0;\n  const mins = m ? parseInt(m[1], 10) : 0;\n  return hours * 60 + mins;\n}\n\n// Lê entradas do nó anterior: pode ser 1 item com array em $json ou vários items (1 por issue)\nconst inItems = items?.length ? items : [];\nlet issues = [];\n\n// Caso 1: cada item já é uma issue\nif (inItems.length > 0 && !Array.isArray(inItems[0].json)) {\n  issues = inItems.map(i => i.json);\n} else if (inItems.length > 0 && Array.isArray(inItems[0].json)) {\n  // Caso 2: primeiro item contém um array de issues em json\n  issues = inItems[0].json;\n} else {\n  issues = []; // vazio\n}\n\n// Se não houver issues, retorna array vazio\nif (!issues.length) {\n  return [];\n}\n\n// Normalização/seleção de colunas\nconst columns = {\n  key: \"key\",\n  \"fields.summary\": \"summary\",\n  \"fields.priority.name\": \"priority\",\n  \"fields.status.name\": \"stage\",\n  \"fields.assignee.displayName\": \"assignee\",\n  \"fields.customfield_11080.ongoingCycle.remainingTime.friendly\": \"validation_time\",\n  \"fields.customfield_10273.ongoingCycle.remainingTime.friendly\": \"triage_time\",\n  \"fields.customfield_10130.ongoingCycle.remainingTime.friendly\": \"solve_time\",\n};\n\nlet rows = issues.map((src) => {\n  const row = {};\n  for (const [srcPath, dstKey] of Object.entries(columns)) {\n    row[dstKey] = get(src, srcPath, null);\n  }\n  // Pick available time\n  row.time_str = row.validation_time ?? row.triage_time ?? row.solve_time ?? null;\n  // Parse para minutos\n  row.time_minutes = parseTimeToMinutes(row.time_str);\n  // Link\n  row.self = `https://ploomes.atlassian.net/browse/${row.key}`;\n  return row;\n});\n\n// Filtro\nrows = rows.filter((r) => {\n  const timeCond = typeof r.time_minutes === 'number' && r.time_minutes <= 15;\n  const noAssigneeInValidation = (r.stage === \"Validação de Informações\") && (r.assignee == null || r.assignee === \"\");\n  const blockingOtherTeam = (r.stage === \"Travando outro time\");\n  const newInfo = (r.stage === \"Novas informações\");\n  const reviewConclusion = (r.stage === \"Avaliar Conclusão\");\n  const possibleReopen = (r.stage === \"Possível Reabertura\");\n  const noAssigneeInOpen = (r.stage === \"Aberto\") && (r.assignee == null || r.assignee === \"\");\n  return timeCond || noAssigneeInValidation || blockingOtherTeam || newInfo || reviewConclusion || possibleReopen || noAssigneeInOpen;\n});\n\n// Se após o filtro não restar nenhuma issue, retorna array vazio\nif (!rows.length) {\n  return [];\n}\n\n// Ordenação: por assignee (asc), depois time_minutes (asc), nulos por último\nrows.sort((a, b) => {\n  const aAss = (a.assignee ?? \"\").toLowerCase();\n  const bAss = (b.assignee ?? \"\").toLowerCase();\n  if (aAss < bAss) return -1;\n  if (aAss > bAss) return 1;\n  const aTm = a.time_minutes;\n  const bTm = b.time_minutes;\n  if (aTm == null && bTm == null) return 0;\n  if (aTm == null) return 1;\n  if (bTm == null) return -1;\n  return aTm - bTm;\n});\n\n// Preenche assignee vazio\nrows = rows.map(r => ({ ...r, assignee: r.assignee ?? \"Não atribuído\" }));\n\n// Mapa de usuários do Discord\nconst userMap = {\n  \"Gustavo Araujo\": \"<@1349081086746955868>\",\n  \"Ielison Barbosa\": \"<@1036680874554560522>\",\n  \"João Ramos\": \"<@1346924731911245956>\",\n  \"Lucas Amorim\": \"<@1216733588998062080>\",\n  \"luiz.barba\": \"<@688492339269861490>\",\n  \"Murilo Alves\": \"<@1397337973187412151>\",\n  \"Pedro Felipe Da Silva Lemos Andrade\": \"<@1402623423162613900>\",\n  \"Não atribuído\": \"<@&882323307741970462>\"\n};\n\n// Mentions (apenas issues com time_minutes <= 15)\nconst mentionsSet = new Set();\nfor (const r of rows) {\n  if (typeof r.time_minutes === 'number' && r.time_minutes <= 15) {\n    mentionsSet.add(userMap[r.assignee] ?? \"-\");\n  }\n}\nconst mentions = Array.from(mentionsSet).join(\", \");\n\n// Monta embed para Discord\nconst fields = rows.map((r) => {\n  const value =\n    `**Assignee: ${r.assignee}**\\n` +\n    `**Time: ${r.time_str || \"\"}**\\n` +\n    `Summary: ${r.summary}\\n` +\n    `Priority: ${r.priority}\\n` +\n    `Stage: ${r.stage}`;\n  return {\n    name: `${r.key} ${r.self}`,\n    value,\n    inline: false,\n  };\n});\n\nconst embed = {\n  title: \"Jira Issues\",\n  description: `${rows.length} open issues found.`,\n  color: 0x3498db,\n  fields,\n};\n\nconst result = {\n  embeds: [embed],\n  message: mentions,\n};\n\n// Retorna no próprio nó (formato n8n)\nreturn [{ json: result }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        272
+      ],
+      "id": "c4b81dc9-7ad1-436d-8f37-49608e764c3c",
+      "name": "Code in JS"
+    }
+  ],
+  "pinData": {
+    "Schedule Trigger": [
+      {
+        "json": {
+          "timestamp": "2025-11-05T13:30:00.001-03:00",
+          "Readable date": "November 5th 2025, 1:30:00 pm",
+          "Readable time": "1:30:00 pm",
+          "Day of week": "Wednesday",
+          "Year": "2025",
+          "Month": "November",
+          "Day of month": "05",
+          "Hour": "13",
+          "Minute": "30",
+          "Second": "00",
+          "Timezone": "America/Sao_Paulo (UTC-03:00)"
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Get issues": {
+      "main": [
+        [
+          {
+            "node": "Code in JS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JS (temporary)": {
+      "main": [
+        [
+          {
+            "node": "Send message - Webhook3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1811c7f9-dc02-4474-8324-9a85dbabab0e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "180380a9cedf64c97b794e725032814c20b122703c55d1aa693a97d026c7a296"
+  },
+  "id": "W9NJtuUTZiB9n5Wb",
+  "tags": []
+}
